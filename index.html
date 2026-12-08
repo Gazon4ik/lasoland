@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<!--
+  webapp/index.html — Mini App «Магазин»: окреме вікно поверх чату Telegram (як у @BotFather).
+
+  Сторінка СТАТИЧНА: її достатньо один раз викласти на GitHub Pages (безкоштовний HTTPS).
+  Сервер не потрібен — каталог бот передає в самому посиланні після "#z..." (стиснутий JSON).
+
+  Екрани застосунку:
+    1) Каталог  — вкладки категорій + сітка карток товарів;
+    2) Товар    — велика картка з описом і вибором кількості;
+    3) Кошик    — обрані товари, ± кількість, сума.
+  Кнопки Telegram: BackButton (назад, угорі) і MainButton (велика кнопка внизу).
+  «Оформити в чаті» → Telegram.WebApp.sendData(JSON) → вікно закривається,
+  бот кладе товари в кошик і далі веде оформлення (FSM) та оплату.
+-->
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Магазин</title>
+  <!-- Офіційна бібліотека Telegram: дає об'єкт window.Telegram.WebApp -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    /* ===== Кольори з теми Telegram (світла/темна) + запасні значення ===== */
+    :root {
+      --bg: var(--tg-theme-secondary-bg-color, #f4efe9);
+      --card: var(--tg-theme-bg-color, #ffffff);
+      --text: var(--tg-theme-text-color, #2d1b10);
+      --hint: var(--tg-theme-hint-color, #8d7b70);
+      --accent: var(--tg-theme-button-color, #c2185b);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --link: var(--tg-theme-link-color, #c2185b);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+           background: var(--bg); color: var(--text); }
+    .hidden { display: none !important; }
+
+    /* ===== Шапка ===== */
+    header { padding: 16px 16px 6px; }
+    header h1 { margin: 0; font-size: 22px; }
+    header p { margin: 2px 0 0; color: var(--hint); font-size: 13px; }
+
+    /* ===== Вкладки категорій ===== */
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding: 10px 16px; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab { flex: none; border: none; border-radius: 18px; padding: 8px 14px; font-size: 14px;
+           background: var(--card); color: var(--text); }
+    .tab.active { background: var(--accent); color: var(--accent-text); }
+
+    /* ===== Сітка карток ===== */
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 4px 16px 24px; }
+    .card { background: var(--card); border-radius: 16px; padding: 10px; position: relative; }
+    .pic { font-size: 48px; height: 86px; display: flex; align-items: center; justify-content: center;
+           border-radius: 12px; background: linear-gradient(135deg, #ffe3d3, #ffd0e0); }
+    .card .name { font-size: 13px; font-weight: 600; margin: 8px 0 2px; min-height: 34px; }
+    .card .price { font-weight: 700; font-size: 15px; }
+    .badge { position: absolute; top: 6px; right: 6px; background: var(--accent); color: var(--accent-text);
+             border-radius: 10px; font-size: 12px; padding: 1px 7px; }
+    .out { opacity: .45; }
+
+    /* ===== Екран товару ===== */
+    .detail { padding: 16px; }
+    .detail .pic { height: 180px; font-size: 96px; }
+    .detail h2 { margin: 16px 0 6px; font-size: 20px; }
+    .detail .desc { color: var(--hint); font-size: 14px; line-height: 1.4; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-top: 16px;
+           background: var(--card); border-radius: 14px; padding: 12px 14px; }
+    .stepper { display: flex; align-items: center; gap: 14px; }
+    .stepper button { width: 34px; height: 34px; border-radius: 50%; border: none; font-size: 20px;
+                      background: var(--accent); color: var(--accent-text); }
+    .stepper button:disabled { opacity: .3; }
+    .stepper span { min-width: 22px; text-align: center; font-weight: 600; }
+
+    /* ===== Кошик ===== */
+    .cart { padding: 16px; }
+    .cart h2 { margin: 0 0 10px; }
+    .item { display: flex; gap: 10px; align-items: center; background: var(--card);
+            border-radius: 14px; padding: 10px; margin-bottom: 8px; }
+    .item .pic { width: 52px; height: 52px; font-size: 28px; flex: none; }
+    .item .info { flex: 1; font-size: 14px; }
+    .item .info small { color: var(--hint); }
+    .total { text-align: right; font-size: 17px; font-weight: 700; margin-top: 10px; }
+    .empty { padding: 40px 16px; text-align: center; color: var(--hint); }
+  </style>
+</head>
+<body>
+  <!-- ===== ЕКРАН 1: КАТАЛОГ ===== -->
+  <section id="screen-catalog">
+    <header>
+      <h1 id="shop">🍬 Магазин</h1>
+      <p>Обирайте солодощі — оформлення та оплата в чаті з ботом</p>
+    </header>
+    <nav class="tabs" id="tabs"></nav>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <!-- ===== ЕКРАН 2: ТОВАР ===== -->
+  <section id="screen-product" class="hidden detail"></section>
+
+  <!-- ===== ЕКРАН 3: КОШИК ===== -->
+  <section id="screen-cart" class="hidden cart"></section>
+
+  <script>
+    // ================= БЛОК 1. ІНІЦІАЛІЗАЦІЯ =================
+    const tg = window.Telegram.WebApp;   // API Telegram для Mini App
+    tg.ready();                          // сторінка готова — Telegram прибирає завантаження
+    tg.expand();                         // розгорнути вікно на всю висоту
+
+    let catalog = [];                    // [{id, name, emoji, products: [...]}]
+    let activeCat = null;                // id відкритої категорії
+    let screen = "catalog";              // поточний екран: catalog / product / cart
+    let openedId = null;                 // id товару на екрані "Товар"
+    const basket = {};                   // кошик у вікні: { productId: кількість }
+
+    // ================= БЛОК 2. ДОПОМІЖНІ ФУНКЦІЇ =================
+    const money = kop => (kop / 100).toFixed(2) + " грн";        // копійки → "65.00 грн"
+    const esc = s => String(s ?? "").replace(/[&<>"]/g, c =>       // захист від HTML у назвах
+      ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+    const allProducts = () => catalog.flatMap(c => c.products.map(p => ({...p, emoji: c.emoji})));
+    const findProduct = id => allProducts().find(p => p.id === id);
+    const basketCount = () => Object.values(basket).reduce((a, b) => a + b, 0);
+    const basketSum = () => Object.entries(basket).reduce((s, [id, q]) => s + findProduct(+id).price * q, 0);
+    const haptic = () => tg.HapticFeedback?.selectionChanged();  // легка вібрація
+
+    // Розпакувати каталог з посилання: "#z<base64url>" → deflate → JSON
+    async function readCatalogFromHash() {
+      const hash = location.hash.slice(1);
+      if (!hash.startsWith("z")) throw new Error("no data");
+      const b64 = hash.slice(1).replace(/-/g, "+").replace(/_/g, "/");
+      const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      const data = JSON.parse(await new Response(stream).text());
+      document.getElementById("shop").textContent = "🍬 " + data.s;
+      // Компактні масиви → зручні об'єкти
+      return data.c.map(([id, name, emoji, ps]) => ({
+        id, name, emoji,
+        products: ps.map(([pid, pname, price, stock, desc]) => ({ id: pid, name: pname, price, stock, desc })),
+      }));
+    }
+
+    // ================= БЛОК 3. НАВІГАЦІЯ МІЖ ЕКРАНАМИ =================
+    function show(name) {
+      screen = name;
+      for (const s of ["catalog", "product", "cart"])
+        document.getElementById("screen-" + s).classList.toggle("hidden", s !== name);
+      // Кнопка «Назад» Telegram — на всіх екранах, крім каталогу
+      name === "catalog" ? tg.BackButton.hide() : tg.BackButton.show();
+      window.scrollTo(0, 0);
+      render();
+    }
+    tg.BackButton.onClick(() => show("catalog"));
+
+    // Велика кнопка внизу: з каталогу/товару веде в кошик, з кошика — оформлення
+    tg.MainButton.onClick(() => {
+      if (screen !== "cart") { show("cart"); return; }
+      const items = Object.entries(basket).map(([id, qty]) => ({ id: +id, qty }));
+      tg.sendData(JSON.stringify({ items }));  // → бот отримає message.web_app_data, вікно закриється
+    });
+
+    // ================= БЛОК 4. ВІДМАЛЬОВКА ЕКРАНІВ =================
+    function render() {
+      if (screen === "catalog") renderCatalog();
+      if (screen === "product") renderProduct();
+      if (screen === "cart") renderCart();
+      renderMainButton();
+    }
+
+    // Екран 1: вкладки + картки
+    function renderCatalog() {
+      document.getElementById("tabs").innerHTML = catalog.map(c =>
+        `<button class="tab ${c.id === activeCat ? "active" : ""}" onclick="selectCat(${c.id})">${c.emoji} ${esc(c.name)}</button>`
+      ).join("");
+      const cat = catalog.find(c => c.id === activeCat);
+      document.getElementById("grid").innerHTML = !cat || !cat.products.length
+        ? `<div class="empty" style="grid-column:1/-1">Тут поки порожньо 😔</div>`
+        : cat.products.map(p => `
+          <div class="card ${p.stock > 0 ? "" : "out"}" onclick="openProduct(${p.id})">
+            ${basket[p.id] ? `<span class="badge">${basket[p.id]}</span>` : ""}
+            <div class="pic">${cat.emoji}</div>
+            <div class="name">${esc(p.name)}</div>
+            <div class="price">${p.stock > 0 ? money(p.price) : "Немає"}</div>
+          </div>`).join("");
+    }
+
+    // Екран 2: картка товару
+    function renderProduct() {
+      const p = findProduct(openedId);
+      const q = basket[p.id] || 0;
+      document.getElementById("screen-product").innerHTML = `
+        <div class="pic">${p.emoji}</div>
+        <h2>${esc(p.name)}</h2>
+        <div class="desc">${esc(p.desc)}</div>
+        <div class="row"><span>Ціна</span><b>${money(p.price)}</b></div>
+        <div class="row"><span>На складі</span><span>${p.stock > 0 ? p.stock + " шт." : "немає 😔"}</span></div>
+        <div class="row"><span>У кошику</span>
+          <div class="stepper">
+            <button onclick="change(${p.id}, -1)" ${q === 0 ? "disabled" : ""}>−</button>
+            <span>${q}</span>
+            <button onclick="change(${p.id}, 1)" ${q >= p.stock ? "disabled" : ""}>+</button>
+          </div>
+        </div>`;
+    }
+
+    // Екран 3: кошик
+    function renderCart() {
+      const ids = Object.keys(basket).map(Number);
+      document.getElementById("screen-cart").innerHTML = !ids.length
+        ? `<div class="empty">🛒 Кошик порожній<br><br>Поверніться назад і оберіть щось смачне</div>`
+        : `<h2>🛒 Кошик</h2>` + ids.map(id => {
+            const p = findProduct(id);
+            return `<div class="item">
+              <div class="pic">${p.emoji}</div>
+              <div class="info">${esc(p.name)}<br><small>${money(p.price)} × ${basket[id]} = ${money(p.price * basket[id])}</small></div>
+              <div class="stepper">
+                <button onclick="change(${id}, -1)">−</button><span>${basket[id]}</span>
+                <button onclick="change(${id}, 1)" ${basket[id] >= p.stock ? "disabled" : ""}>+</button>
+              </div></div>`;
+          }).join("") + `<div class="total">Разом: ${money(basketSum())}</div>
+            <p style="color:var(--hint);font-size:13px">Доставку, контакти та оплату оберете в чаті з ботом.</p>`;
+    }
+
+    // Велика кнопка внизу: текст залежить від екрана
+    function renderMainButton() {
+      const n = basketCount();
+      if (n === 0) { tg.MainButton.hide(); return; }
+      tg.MainButton.setText(screen === "cart"
+        ? `✅ Оформити в чаті · ${money(basketSum())}`
+        : `🛒 Кошик: ${n} шт. · ${money(basketSum())}`);
+      tg.MainButton.show();
+    }
+
+    // ================= БЛОК 5. ДІЇ КОРИСТУВАЧА =================
+    function selectCat(id) { activeCat = id; haptic(); render(); }        // перемкнути категорію
+    function openProduct(id) { openedId = id; show("product"); }            // відкрити товар
+    function change(id, delta) {                                            // +1 / −1 (не більше залишку)
+      const p = findProduct(id);
+      const q = Math.min(Math.max((basket[id] || 0) + delta, 0), p.stock);
+      if (q === 0) delete basket[id]; else basket[id] = q;
+      haptic();
+      render();
+    }
+
+    // ================= БЛОК 6. СТАРТ =================
+    readCatalogFromHash()
+      .then(c => { catalog = c; if (c.length) activeCat = c[0].id; show("catalog"); })
+      .catch(() => {
+        document.getElementById("grid").innerHTML =
+          `<div class="empty" style="grid-column:1/-1">Відкрийте магазин кнопкою «🛍 Відкрити магазин» у чаті з ботом</div>`;
+      });
+  </script>
+</body>
+</html>
