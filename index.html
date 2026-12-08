@@ -3,7 +3,7 @@
   webapp/index.html — Mini App «Магазин»: окреме вікно поверх чату Telegram (як у @BotFather).
 
   Сторінка СТАТИЧНА: її достатньо один раз викласти на GitHub Pages (безкоштовний HTTPS).
-  Сервер не потрібен — каталог бот передає в самому посиланні після "#z..." (стиснутий JSON).
+  Сервер не потрібен — каталог бот передає в самому посиланні в параметрі "?z=..." (стиснутий JSON).
 
   Екрани застосунку:
     1) Каталог  — вкладки категорій + сітка карток товарів;
@@ -123,11 +123,14 @@
     const basketSum = () => Object.entries(basket).reduce((s, [id, q]) => s + findProduct(+id).price * q, 0);
     const haptic = () => tg.HapticFeedback?.selectionChanged();  // легка вібрація
 
-    // Розпакувати каталог з посилання: "#z<base64url>" → deflate → JSON
-    async function readCatalogFromHash() {
-      const hash = location.hash.slice(1);
-      if (!hash.startsWith("z")) throw new Error("no data");
-      const b64 = hash.slice(1).replace(/-/g, "+").replace(/_/g, "/");
+    // Розпакувати каталог з посилання: "?z=<base64url>" → deflate → JSON.
+    // Шукаємо в query (?z=...); про запас — і в # (старий формат), бо Telegram дописує туди свої параметри.
+    async function readCatalogFromUrl() {
+      const fromQuery = new URLSearchParams(location.search).get("z");
+      const fromHash = (location.hash.match(/(?:^#|[#&])z=?([A-Za-z0-9_-]{20,})/) || [])[1];
+      const packed = fromQuery || fromHash;
+      if (!packed) throw new Error("no data");
+      const b64 = packed.replace(/-/g, "+").replace(/_/g, "/");
       const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
       const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
       const data = JSON.parse(await new Response(stream).text());
@@ -242,11 +245,13 @@
     }
 
     // ================= БЛОК 6. СТАРТ =================
-    readCatalogFromHash()
+    readCatalogFromUrl()
       .then(c => { catalog = c; if (c.length) activeCat = c[0].id; show("catalog"); })
       .catch(() => {
         document.getElementById("grid").innerHTML =
-          `<div class="empty" style="grid-column:1/-1">Відкрийте магазин кнопкою «🛍 Відкрити магазин» у чаті з ботом</div>`;
+          `<div class="empty" style="grid-column:1/-1">Каталог не отримано 😔<br><br>
+           Закрийте це вікно, надішліть боту <b>/start</b> і відкрийте магазин кнопкою
+           «🛍 Відкрити магазин» <b>унизу чату</b> (над клавіатурою), а не з профілю бота.</div>`;
       });
   </script>
 </body>
